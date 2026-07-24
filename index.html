@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>원형 셔플 패턴 잠금장치</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f6f9;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+        }
+
+        .container {
+            background-color: #ffffff;
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+            text-align: center;
+            width: 360px;
+        }
+
+        h2 {
+            margin-top: 0;
+            color: #333;
+        }
+
+        #guide-label {
+            font-size: 14px;
+            color: #666;
+            margin-bottom: 10px;
+            min-height: 38px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #status-label {
+            font-weight: bold;
+            font-size: 15px;
+            margin-bottom: 15px;
+            height: 20px;
+        }
+
+        canvas {
+            background-color: #fafafa;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            cursor: pointer;
+            touch-action: none; /* 모바일 터치 스크롤 방지 */
+        }
+
+        .button-group {
+            margin-top: 15px;
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+        }
+
+        button {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 6px;
+            background-color: #007bff;
+            color: white;
+            font-size: 14px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        button:hover:not(:disabled) {
+            background-color: #0056b3;
+        }
+
+        button:disabled {
+            background-color: #cccccc;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>패턴 암호 설정</h2>
+    <div id="guide-label">1부터 9까지 모든 노드를 한 번씩 이어 암호를 지정하세요.</div>
+    <div id="status-label">암호 지정 단계</div>
+    <canvas id="patternCanvas" width="300" height="300"></canvas>
+    
+    <div class="button-group">
+        <button id="shuffleBtn" disabled onclick="manualShuffle()">숫자 섞기</button>
+        <button id="resetBtn" disabled onclick="resetPassword()">암호 재설정</button>
+    </div>
+</div>
+
+<script>
+    const PRIMARY_COLOR = "#007bff";
+    const ERROR_COLOR = "#dc3545";
+    const SUCCESS_COLOR = "#28a745";
+
+    const NODE_COUNT = 9;
+    const CANVAS_SIZE = 300;
+    const RADIUS = 22; // 노드(원) 크기
+
+    const canvas = document.getElementById("patternCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const guideLabel = document.getElementById("guide-label");
+    const statusLabel = document.getElementById("status-label");
+    const shuffleBtn = document.getElementById("shuffleBtn");
+    const resetBtn = document.getElementById("resetBtn");
+
+    // 상태 변수
+    let mode = "setup";
+    let password = [];
+    let nodeNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let selectedNodes = [];
+    let dragging = false;
+    let mouseX = 0, mouseY = 0;
+    let prevMouseX = 0, prevMouseY = 0;
+    let clearJob = null;
+
+    // --- 9개 노드를 원형으로 배치하는 로직 ---
+    const nodePositions = [];
+    const centerX = CANVAS_SIZE / 2;
+    const centerY = CANVAS_SIZE / 2;
+    const circleRadius = 105; // 캔버스 중심에서 노드들까지의 거리
+
+    for (let i = 0; i < NODE_COUNT; i++) {
+        // 12시 방향부터 시계 방향으로 배치 (-Math.PI / 2)
+        const angle = (i * 2 * Math.PI / NODE_COUNT) - (Math.PI / 2);
+        const x = centerX + circleRadius * Math.cos(angle);
+        const y = centerY + circleRadius * Math.sin(angle);
+        nodePositions.push([x, y]);
+    }
+
+    // --- 유틸리티 및 로직 함수 ---
+
+    function setStatus(text, color) {
+        statusLabel.textContent = text;
+        statusLabel.style.color = color;
+    }
+
+    function nodeAt(x, y) {
+        for (let i = 0; i < nodePositions.length; i++) {
+            const [nx, ny] = nodePositions[i];
+            if (Math.hypot(x - nx, y - ny) <= RADIUS) {
+                return i;
+            }
+        }
+        return null;
+    }
+
+    function intermediateNodes(startIndex, endIndex) {
+        const [startX, startY] = nodePositions[startIndex];
+        const [endX, endY] = nodePositions[endIndex];
+
+        const segmentDx = endX - startX;
+        const segmentDy = endY - startY;
+        const segmentLengthSquared = segmentDx ** 2 + segmentDy ** 2;
+
+        const middleNodes = [];
+
+        nodePositions.forEach(([x, y], index) => {
+            if (selectedNodes.includes(index) || index === startIndex || index === endIndex) {
+                return;
+            }
+
+            const cross = Math.abs((x - startX) * segmentDy - (y - startY) * segmentDx);
+            if (cross > 1.0) return;
+
+            const dot = (x - startX) * segmentDx + (y - startY) * segmentDy;
+
+            if (dot > 0 && dot < segmentLengthSquared) {
+                const distanceFromStart = Math.hypot(x - startX, y - startY);
+                middleNodes.push({ dist: distanceFromStart, index });
+            }
+        });
+
+        middleNodes.sort((a, b) => a.dist - b.dist);
+        return middleNodes.map(item => item.index);
+    }
+
+    function nodesCrossedBetween(x1, y1, x2, y2) {
+        const crossed = [];
+        nodePositions.forEach(([nx, ny], index) => {
+            if (selectedNodes.includes(index)) return;
+
+            const segDx = x2 - x1;
+            const segDy = y2 - y1;
+            const lenSq = segDx ** 2 + segDy ** 2;
+
+            if (lenSq === 0) return;
+
+            const t = Math.max(0, Math.min(1, ((nx - x1) * segDx + (ny - y1) * segDy) / lenSq));
+            const projX = x1 + t * segDx;
+            const projY = y1 + t * segDy;
+
+            if (Math.hypot(nx - projX, ny - projY) <= RADIUS) {
+                crossed.push(index);
+            }
+        });
+        return crossed;
+    }
+
+    function addNode(nodeIndex) {
+        if (selectedNodes.includes(nodeIndex)) return;
+
+        if (selectedNodes.length > 0) {
+            const previousIndex = selectedNodes[selectedNodes.length - 1];
+            const intermediates = intermediateNodes(previousIndex, nodeIndex);
+            
+            intermediates.forEach(mIndex => {
+                if (!selectedNodes.includes(mIndex)) {
+                    selectedNodes.push(mIndex);
+                }
+            });
+        }
+
+        if (!selectedNodes.includes(nodeIndex)) {
+            selectedNodes.push(nodeIndex);
+        }
+
+        updateProgressStatus();
+        drawCanvas();
+    }
+
+    function updateProgressStatus() {
+        const count = selectedNodes.length;
+        if (mode === "setup") {
+            setStatus(`암호 지정 중: ${count}/9개 선택`, PRIMARY_COLOR);
+        } else {
+            setStatus(`암호 입력 중: ${count}/9개 선택`, PRIMARY_COLOR);
+        }
+    }
+
+    // --- 캔버스 그리기 ---
+
+    function drawCanvas() {
+        ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+
+        // 1. 연결 선 그리기
+        if (selectedNodes.length > 0) {
+            ctx.beginPath();
+            ctx.strokeStyle = "#007bff";
+            ctx.lineWidth = 4;
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+
+            const [firstX, firstY] = nodePositions[selectedNodes[0]];
+            ctx.moveTo(firstX, firstY);
+
+            for (let i = 1; i < selectedNodes.length; i++) {
+                const [nx, ny] = nodePositions[selectedNodes[i]];
+                ctx.lineTo(nx, ny);
+            }
+
+            if (dragging) {
+                ctx.lineTo(mouseX, mouseY);
+            }
+            ctx.stroke();
+        }
+
+        // 2. 노드(원) 및 숫자 그리기
+        nodePositions.forEach(([x, y], index) => {
+            const isSelected = selectedNodes.includes(index);
+
+            ctx.beginPath();
+            ctx.arc(x, y, RADIUS, 0, Math.PI * 2);
+            ctx.fillStyle = isSelected ? "#007bff" : "#ffffff";
+            ctx.fill();
+            ctx.strokeStyle = isSelected ? "#0056b3" : "#cccccc";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            ctx.fillStyle = isSelected ? "#ffffff" : "#333333";
+            ctx.font = "bold 15px sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(nodeNumbers[index], x, y);
+        });
+    }
+
+    // --- 마우스 / 터치 이벤트 ---
+
+    function getCanvasCoords(e) {
+        const rect = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return {
+            x: clientX - rect.left,
+            y: clientY - rect.top
+        };
+    }
+
+    function onPointerDown(e) {
+        if (clearJob) {
+            clearTimeout(clearJob);
+            clearJob = null;
+        }
+
+        const { x, y } = getCanvasCoords(e);
+        const nodeIndex = nodeAt(x, y);
+
+        if (nodeIndex === null) return;
+
+        selectedNodes = [];
+        dragging = true;
+        mouseX = prevMouseX = x;
+        mouseY = prevMouseY = y;
+
+        addNode(nodeIndex);
+    }
+
+    function onPointerMove(e) {
+        if (!dragging) return;
+
+        const { x, y } = getCanvasCoords(e);
+        const crossedNodes = nodesCrossedBetween(prevMouseX, prevMouseY, x, y);
+
+        crossedNodes.forEach(index => addNode(index));
+
+        mouseX = x;
+        mouseY = y;
+        prevMouseX = x;
+        prevMouseY = y;
+
+        drawCanvas();
+    }
+
+    function onPointerUp(e) {
+        if (!dragging) return;
+
+        dragging = false;
+
+        const { x, y } = getCanvasCoords(e);
+        const nodeIndex = nodeAt(x, y);
+        if (nodeIndex !== null) {
+            addNode(nodeIndex);
+        }
+
+        drawCanvas();
+
+        if (mode === "setup") {
+            finishSetupAttempt();
+        } else {
+            finishUnlockAttempt();
+        }
+    }
+
+    // --- 동작 제어 함수 ---
+
+    function finishSetupAttempt() {
+        if (selectedNodes.length !== NODE_COUNT) {
+            setStatus("모든 노드를 한 번씩 연결해야 합니다.", ERROR_COLOR);
+            scheduleClear();
+            return;
+        }
+
+        password = selectedNodes.map(index => nodeNumbers[index]);
+        const passwordText = password.join(" → ");
+
+        alert(`암호가 지정되었습니다.\n\n${passwordText}\n\n이제 숫자가 무작위로 섞인 화면에서 같은 숫자 순서로 연결하세요.`);
+
+        startUnlockMode();
+    }
+
+    function finishUnlockAttempt() {
+        if (selectedNodes.length !== NODE_COUNT) {
+            setStatus("모든 노드를 한 번씩 연결해야 합니다. 숫자를 다시 섞습니다.", ERROR_COLOR);
+            scheduleShuffle();
+            return;
+        }
+
+        const enteredPassword = selectedNodes.map(index => nodeNumbers[index]);
+
+        if (JSON.stringify(enteredPassword) === JSON.stringify(password)) {
+            setStatus("암호가 해제되었습니다!", SUCCESS_COLOR);
+            alert("올바른 패턴입니다. 암호가 해제되었습니다.");
+            
+            shuffleNumbers(false);
+            setStatus("해제 성공! 다시 시도하려면 새로운 숫자 배열을 연결하세요.", SUCCESS_COLOR);
+        } else {
+            setStatus("암호가 일치하지 않습니다. 숫자를 다시 섞습니다.", ERROR_COLOR);
+            scheduleShuffle();
+        }
+    }
+
+    function startUnlockMode() {
+        mode = "unlock";
+        selectedNodes = [];
+        shuffleBtn.disabled = false;
+        resetBtn.disabled = false;
+
+        guideLabel.textContent = "섞인 숫자에서 지정한 숫자 순서대로 모든 노드를 연결하세요.";
+        shuffleNumbers(false);
+        setStatus("암호 해제 단계", PRIMARY_COLOR);
+    }
+
+    function shuffleNumbers(clearStatus = true) {
+        if (mode !== "unlock") return;
+
+        nodeNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        for (let i = nodeNumbers.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [nodeNumbers[i], nodeNumbers[j]] = [nodeNumbers[j], nodeNumbers[i]];
+        }
+
+        selectedNodes = [];
+        dragging = false;
+        drawCanvas();
+
+        if (clearStatus) {
+            setStatus("숫자가 다시 섞였습니다. 암호를 입력하세요.", PRIMARY_COLOR);
+        }
+    }
+
+    function manualShuffle() {
+        shuffleNumbers(true);
+    }
+
+    function scheduleClear() {
+        clearJob = setTimeout(clearPattern, 900);
+    }
+
+    function scheduleShuffle() {
+        clearJob = setTimeout(shuffleAfterFailure, 1100);
+    }
+
+    function clearPattern() {
+        clearJob = null;
+        selectedNodes = [];
+        dragging = false;
+        drawCanvas();
+
+        if (mode === "setup") {
+            setStatus("암호 지정 단계", PRIMARY_COLOR);
+        } else {
+            setStatus("암호 해제 단계", PRIMARY_COLOR);
+        }
+    }
+
+    function shuffleAfterFailure() {
+        clearJob = null;
+        shuffleNumbers(false);
+        setStatus("새로운 숫자 배열입니다. 다시 입력하세요.", PRIMARY_COLOR);
+    }
+
+    function resetPassword() {
+        if (!confirm("현재 암호를 삭제하고 새로 지정하시겠습니까?")) return;
+
+        if (clearJob) {
+            clearTimeout(clearJob);
+            clearJob = null;
+        }
+
+        mode = "setup";
+        password = [];
+        nodeNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        selectedNodes = [];
+        dragging = false;
+
+        shuffleBtn.disabled = true;
+        resetBtn.disabled = true;
+
+        guideLabel.textContent = "1부터 9까지 모든 노드를 한 번씩 이어 암호를 지정하세요.";
+        setStatus("암호 지정 단계", PRIMARY_COLOR);
+        drawCanvas();
+    }
+
+    // --- 이벤트 리스너 ---
+
+    canvas.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("mousemove", onPointerMove);
+    window.addEventListener("mouseup", onPointerUp);
+
+    canvas.addEventListener("touchstart", (e) => { onPointerDown(e); e.preventDefault(); });
+    window.addEventListener("touchmove", (e) => { onPointerMove(e); });
+    window.addEventListener("touchend", (e) => { onPointerUp(e); });
+
+    drawCanvas();
+</script>
+
+</body>
+</html>
